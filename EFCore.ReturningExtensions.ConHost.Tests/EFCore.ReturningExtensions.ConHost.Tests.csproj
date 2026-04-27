@@ -1,0 +1,23 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UserSecretsId>9de2071e-b7db-4e77-970c-e99f359c8648</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EFCore.ReturningExtensions.Analyzers\EFCore.ReturningExtensions.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false">
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EFCore.ReturningExtensions.MySql\EFCore.ReturningExtensions.MySql.csproj" />
+    <ProjectReference Include="..\EFCore.ReturningExtensions.Npgsql\EFCore.ReturningExtensions.Npgsql.csproj" />
+    <ProjectReference Include="..\EFCore.ReturningExtensions.Sqlite\EFCore.ReturningExtensions.Sqlite.csproj" />
+    <ProjectReference Include="..\EFCore.ReturningExtensions.SqlServer\EFCore.ReturningExtensions.SqlServer.csproj" />
+  </ItemGroup>
+
+  <Import Project="../Hosting.props" />
+  <Import Project="../Tests.props" />
+
+</Project>
