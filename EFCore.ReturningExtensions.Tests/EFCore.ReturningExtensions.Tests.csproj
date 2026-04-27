@@ -1,0 +1,32 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <EnableMSTestRunner>true</EnableMSTestRunner>
+    <OutputType>Exe</OutputType>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <TestingPlatformShowTestsFailure>true</TestingPlatformShowTestsFailure>
+    <SuppressTfmSupportBuildErrors>true</SuppressTfmSupportBuildErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="17.12.6" />
+    <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="1.4.3" />
+    <PackageReference Include="MSTest" Version="3.6.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EFCore.ReturningExtensions.MySql\EFCore.ReturningExtensions.MySql.csproj" />
+    <ProjectReference Include="..\EfCore.ReturningExtensions\EfCore.ReturningExtensions.csproj" />
+    <ProjectReference Include="..\EfCore.ReturningExtensions.Npgsql\EfCore.ReturningExtensions.Npgsql.csproj" />
+    <ProjectReference Include="..\EFCore.ReturningExtensions.Sqlite\EFCore.ReturningExtensions.Sqlite.csproj" />
+    <ProjectReference Include="..\EfCore.ReturningExtensions.SqlServer\EfCore.ReturningExtensions.SqlServer.csproj" />
+  </ItemGroup>
+
+  <Import Project="../Tests.props" />
+
+</Project>
