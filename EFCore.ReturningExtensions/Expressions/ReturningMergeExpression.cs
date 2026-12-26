@@ -39,7 +39,7 @@ public class ReturningMergeExpression(
     public Expression? DeletePredicate { get; } = deletePredicate;
 
     public IReadOnlyList<ProjectionExpression> Projections { get; } = projections;
-
+    
     public void Print(ExpressionPrinter expressionPrinter)
     {
         expressionPrinter.Append("MERGE ");

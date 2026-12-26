@@ -193,155 +193,185 @@ public class MySqlReturningQuerySqlGenerator(
         var alias = table.Alias;
         var sourceAlias = $"src_{alias}";
 
-        var tableAliasReplacer = new MergeColumnAliasReplacer(alias, sourceAlias);
-
-        Sql.Append("MERGE INTO ");
-        Visit(table);
-        Sql.AppendLine();
-        Sql.AppendLine("USING ( ");
-        using (Sql.Indent())
+        var oldColumnCollector = new DeletedColumnCollector(alias);
+        foreach (var projection in expression.Projections)
         {
-            if (expression.TableValuesExpression is not null)
-            {
-                Visit(expression.TableValuesExpression);
-            }
-            else if (expression.ValuesExpression is not null)
-            {
-                GenerateValues(expression.ValuesExpression);
-            }
+            oldColumnCollector.Visit(projection);
         }
 
-        Sql.Append(") AS ");
-        Sql.Append($"{Dependencies.SqlGenerationHelper.DelimitIdentifier(sourceAlias)} ");
+        var requiresOldValues = oldColumnCollector.DeletedColumns.Count > 0;
+
+        // Resolve insert column names from either ValuesExpression or TableValuesExpression
+        IReadOnlyList<string> insertColumnNames = expression.ValuesExpression is not null
+            ? expression.ValuesExpression.ColumnNames
+            : ((SelectExpression)expression.TableValuesExpression!).Projection
+                .Select(p => p.Alias ?? (p.Expression as ColumnExpression)?.Name
+                    ?? throw new InvalidOperationException("Unable to determine target column name from TableValuesExpression projection."))
+                .ToList();
+
+        // MariaDB does not allow table aliases on INSERT INTO target_table
+        Sql.Append("INSERT INTO ");
+        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(table.Name));
+        Sql.Append(" (");
+        for (var i = 0; i < insertColumnNames.Count; i++)
+        {
+            if (i > 0) Sql.Append(", ");
+            Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(insertColumnNames[i]));
+        }
+        Sql.AppendLine(")");
+
+        // Source rows: either VALUES (...) or SELECT ...
         if (expression.ValuesExpression is not null)
         {
-            Sql.Append("(");
-            for (var i = 0; i < expression.ValuesExpression.ColumnNames.Count; i++)
+            GenerateValues(expression.ValuesExpression);
+            Sql.AppendLine();
+        }
+        else if (expression.TableValuesExpression is not null)
+        {
+            Visit(expression.TableValuesExpression);
+            Sql.AppendLine();
+        }
+
+        // ON DUPLICATE KEY UPDATE
+        if (expression.UpdateColumnValueSetters is { Count: > 0 } updateSetters)
+        {
+            var mariaDbUpdateVisitor = new MariaDbUpsertUpdateVisitor(
+                alias,
+                sourceAlias,
+                Dependencies.SqlGenerationHelper,
+                Visit);
+
+            Sql.AppendLine("ON DUPLICATE KEY UPDATE");
+            using (Sql.Indent())
             {
-                if (i > 0) Sql.Append(", ");
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(expression.ValuesExpression.ColumnNames[i]));
+                for (var i = 0; i < updateSetters.Count; i++)
+                {
+                    if (i > 0) Sql.AppendLine(",");
+                    var colIdentifier = Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetters[i].Column.Name);
+                    Sql.Append(colIdentifier);
+                    Sql.Append(" = ");
+
+                    if (expression.UpdatePredicate is not null)
+                    {
+                        // MariaDB has no WHERE on ON DUPLICATE KEY UPDATE; emulate with IF(pred, new_val, `col`)
+                        Sql.Append("IF(");
+                        mariaDbUpdateVisitor.Visit(expression.UpdatePredicate);
+                        Sql.Append(", ");
+                        mariaDbUpdateVisitor.Visit(updateSetters[i].Value);
+                        Sql.Append(", ");
+                        Sql.Append(colIdentifier);
+                        Sql.Append(")");
+                    }
+                    else
+                    {
+                        mariaDbUpdateVisitor.Visit(updateSetters[i].Value);
+                    }
+                }
             }
-            Sql.Append(")");
+        }
+        else
+        {
+            // MariaDB equivalent of DO NOTHING: no-op self-assignment on a conflict key column
+            var conflictKeyColumns = UniqueColumnCollector.ExtractColumns(alias, [expression.MatchPredicate]);
+            var noOpCol = Dependencies.SqlGenerationHelper.DelimitIdentifier(conflictKeyColumns[0].Name);
+            Sql.Append($"ON DUPLICATE KEY UPDATE {noOpCol} = {noOpCol}");
         }
 
         Sql.AppendLine();
-        Sql.Append("ON ");
-        Visit(tableAliasReplacer.Visit(expression.MatchPredicate));
 
-        if (expression.UpdateColumnValueSetters != null!)
-        {
-            Sql.AppendLine().AppendLine();
-            Sql.Append("WHEN MATCHED ");
-            if (expression.UpdatePredicate != null!)
-            {
-                Sql.Append("AND ");
-                Visit(tableAliasReplacer.Visit(expression.UpdatePredicate));
-                Sql.Append(" ");
-            }
+        // RETURNING clause (MariaDB 10.5+ for NEW values, 13.0+ for OLD_VALUE())
+        var returningVisitor = new MariaDbReturningVisitor(
+            alias,
+            Dependencies.SqlGenerationHelper,
+            Visit);
 
-            Sql.AppendLine("THEN ");
-
-            if (expression.UpdateColumnValueSetters.Count > 0)
-            {
-                var updateSetter = expression.UpdateColumnValueSetters;
-                Sql.AppendLine("UPDATE SET ");
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetter[0].Column.Name));
-                Sql.Append(" = ");
-                Visit(tableAliasReplacer.Visit(updateSetter[0].Value));
-                using (Sql.Indent())
-                {
-                    foreach (var x in updateSetter.Skip(1))
-                    {
-                        Sql.AppendLine(",");
-                        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(x.Column.Name));
-                        Sql.Append(" = ");
-                        Visit(tableAliasReplacer.Visit(x.Value));
-                    }
-                }
-            }
-            else
-            {
-                Sql.AppendLine("DELETE ");
-            }
-        }
-
-        Sql.AppendLine().AppendLine();
-        Sql.Append("WHEN NOT MATCHED BY TARGET ");
-        if (expression.InsertPredicate != null!)
-        {
-            Sql.Append("AND ");
-            Visit(new MergeInsertColumnAliasReplacer(sourceAlias).Visit(expression.InsertPredicate));
-            Sql.Append(" ");
-        }
-        Sql.AppendLine("THEN ");
-        Sql.Append("INSERT (");
-        var insertSetters = expression.InsertColumnValueSetters;
-        var aliasVisitor1 = new MergeInsertColumnAliasReplacer("");
-        var f = true;
-        foreach (var x in insertSetters)
-        {
-            if (!f) Sql.Append(", ");
-            f = false;
-            Visit(aliasVisitor1.Visit(x.Column));
-        }
-        Sql.Append(") VALUES (");
-        f = true;
-        foreach (var x in insertSetters)
-        {
-            if (!f) Sql.Append(", ");
-            f = false;
-            Visit(aliasVisitor1.Visit(x.Value));
-        }
-        Sql.Append(") ");
-
-        if (expression.DeleteColumnValueSetters != null!)
-        {
-            Sql.AppendLine().AppendLine();
-            Sql.Append("WHEN NOT MATCHED BY SOURCE ");
-            if (expression.DeletePredicate != null!)
-            {
-                Sql.Append("AND ");
-                Visit(tableAliasReplacer.Visit(expression.DeletePredicate));
-                Sql.Append(" ");
-            }
-
-            Sql.AppendLine("THEN ");
-
-            if (expression.DeleteColumnValueSetters.Count > 0)
-            {
-                Sql.AppendLine("UPDATE SET ");
-                var updateSetters2 = expression.DeleteColumnValueSetters;
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetters2[0].Column.Name));
-                Sql.Append(" = ");
-                Visit(tableAliasReplacer.Visit(updateSetters2[0].Value));
-                using (Sql.Indent())
-                {
-                    foreach (var x in updateSetters2.Skip(1))
-                    {
-                        Sql.AppendLine(",");
-                        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(x.Column.Name));
-                        Sql.Append(" = ");
-                        Visit(tableAliasReplacer.Visit(x.Value));
-                    }
-                }
-            }
-            else
-            {
-                Sql.AppendLine("DELETE ");
-            }
-        }
-
-        Sql.AppendLine().AppendLine();
-
-        var returningValuesVisitor = new ReturningColumnAliasReplacer(alias, alias, "OLD");
         Sql.Append("RETURNING ");
         for (var i = 0; i < expression.Projections.Count; i++)
         {
             if (i > 0) Sql.Append(", ");
-            Visit(returningValuesVisitor.Visit(expression.Projections[i]));
+            returningVisitor.Visit(expression.Projections[i]);
         }
 
         return expression;
+    }
+
+    private sealed class MariaDbUpsertUpdateVisitor(
+        string targetAlias,
+        string sourceAlias,
+        ISqlGenerationHelper sqlHelper,
+        Func<Expression, Expression> baseVisit) : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is ColumnExpression columnExpression)
+            {
+                return VisitColumn(columnExpression);
+            }
+
+            return base.VisitExtension(node);
+        }
+
+        private Expression VisitColumn(ColumnExpression columnExpression)
+        {
+            if (columnExpression.TableAlias == sourceAlias)
+            {
+                // Translate source column references into VALUES(`col_name`)
+                baseVisit(new SqlFragmentExpression(
+                    $"VALUES({sqlHelper.DelimitIdentifier(columnExpression.Name)})"));
+                return columnExpression;
+            }
+
+            if (columnExpression.TableAlias == targetAlias)
+            {
+                // Target table has no alias in MariaDB INSERT; emit bare delimited column name
+                baseVisit(new SqlFragmentExpression(
+                    sqlHelper.DelimitIdentifier(columnExpression.Name)));
+                return columnExpression;
+            }
+
+            return baseVisit(columnExpression);
+        }
+    }
+
+    private sealed class MariaDbReturningVisitor(
+        string targetAlias,
+        ISqlGenerationHelper sqlHelper,
+        Func<Expression, Expression> baseVisit) : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is ColumnExpression columnExpression)
+            {
+                return VisitColumn(columnExpression);
+            }
+
+            return base.VisitExtension(node);
+        }
+
+        private Expression VisitColumn(ColumnExpression columnExpression)
+        {
+            // Adjust the Deleted/Old marker check to match how DeletedColumnCollector identifies old columns
+            if (columnExpression.TableAlias == "OLD" || columnExpression.Name.StartsWith("OLD_", StringComparison.Ordinal))
+            {
+                var rawName = columnExpression.Name.StartsWith("OLD_", StringComparison.Ordinal)
+                    ? columnExpression.Name[4..]
+                    : columnExpression.Name;
+
+                baseVisit(new SqlFragmentExpression(
+                    $"OLD_VALUE({sqlHelper.DelimitIdentifier(rawName)})"));
+                return columnExpression;
+            }
+
+            if (columnExpression.TableAlias == targetAlias)
+            {
+                // Post-update value in MariaDB RETURNING uses the bare column name
+                baseVisit(new SqlFragmentExpression(
+                    sqlHelper.DelimitIdentifier(columnExpression.Name)));
+                return columnExpression;
+            }
+
+            return baseVisit(columnExpression);
+        }
     }
 
     protected override Expression VisitColumn(ColumnExpression columnExpression)
@@ -556,6 +586,62 @@ public class MySqlReturningQuerySqlGenerator(
             columnExpression.Type,
             columnExpression.TypeMapping,
             columnExpression.IsNullable);
+
+    private sealed class DeletedColumnCollector(string targetTableAlias) : ExpressionVisitor
+    {
+        public List<DeletedColumnExpression> DeletedColumns { get; } = [];
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is DeletedColumnExpression deletedCol && deletedCol.TableAlias == targetTableAlias)
+            {
+                DeletedColumns.Add(deletedCol);
+                return node;
+            }
+
+            return base.VisitExtension(node);
+        }
+    }
+
+    private sealed class UniqueColumnCollector : ExpressionVisitor
+    {
+        private readonly string _targetTableAlias;
+        private readonly List<ColumnExpression> _columns = [];
+        private readonly HashSet<string> _visited = [];
+
+        private UniqueColumnCollector(string targetTableAlias)
+        {
+            _targetTableAlias = targetTableAlias;
+        }
+
+        public static List<ColumnExpression> ExtractColumns(string targetTableAlias, IEnumerable<Expression> expressions)
+        {
+            var visitor = new UniqueColumnCollector(targetTableAlias);
+
+            foreach (var expression in expressions)
+            {
+                visitor.Visit(expression);
+            }
+
+            return visitor._columns;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is ColumnExpression c && c.TableAlias == _targetTableAlias)
+            {
+                if (!_visited.Contains(c.Name))
+                {
+                    _columns.Add(c);
+                    _visited.Add(c.Name);
+                }
+
+                return node;
+            }
+
+            return base.VisitExtension(node);
+        }
+    }
 
     private class ReturningColumnAliasReplacer(string targetTableAlias, string x, string y) : ExpressionVisitor
     {

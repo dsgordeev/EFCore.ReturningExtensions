@@ -24,7 +24,7 @@ namespace EFCore.ReturningExtensions.Tests
                     z => z.SetProperty(q => q.Name, (u, v) => (u.Args + v.Name).Substring(0, 10)).On((u, v) => u.Id == v.Id),
                     z => z.SetProperty(q => q.Name, u => (u.Args + "_")).On(v => v.Id == 1000L),
                     z => z.SetProperty(q => q.Name, v => (v.Name + "+").Substring(0, 10)).On(u => u.Id <= 10000L),
-                    (u, v) => new { u.Id, FArgs = v.Name, TArgs = u.Name, u.Name });
+                    (u, v) => new { u.Id, FArgs = v.Name, TArgs = u.Name, Name = u.Name });
 
                 // Assert
                 Assert.AreEqual("""
@@ -155,7 +155,7 @@ namespace EFCore.ReturningExtensions.Tests
                     z => z.SetProperty(q => q.Name, (u, v) => (u.Args + v.Name).Substring(0, 10)).On((u, v) => u.Id == v.Id),
                     z => z.SetProperty(q => q.Name, u => (u.Args + "_")).On(v => v.Id <= 1000L),
                     z => z.SetProperty(q => q.Name, v => (v.Name + "+").Substring(0, 10)).On(u => u.Id <= 10000L),
-                    (u, v) => new { u.Id, FArgs = v.Name, TArgs = u.Name, u.Name });
+                    (u, v) => new { u.Id, FArgs = v.Name, TArgs = u.Name, Name = u.Name });
 
                 // Assert
                 Assert.AreEqual("""
@@ -270,7 +270,7 @@ namespace EFCore.ReturningExtensions.Tests
                     z => z.SetProperty(q => q.Name, (u, v) => (u.Args + v.Name).Substring(0, 10)).On((u, v) => u.Id == v.Id),
                     z => z.SetProperty(q => q.Name, u => (u.Args + "_")).On(v => v.Id == 1000L),
                     z => z.SetProperty(q => q.Name, v => (v.Name + "+").Substring(0, 10)).On(u => u.Id <= 10000L),
-                    u => new { u.Id, Args = u.Name, u.Name });
+                    u => new { u.Id, Args = u.Name, Name = u.Name });
 
                 // Assert
                 Assert.AreEqual("""
@@ -577,7 +577,7 @@ namespace EFCore.ReturningExtensions.Tests
                     z => z.SetProperty(q => q.Name, (u, v) => (u.Args + v.Name).Substring(0, 10)).On((u, v) => u.Id == v.Id),
                     z => z.SetProperty(q => q.Name, u => (u.Args + "_")).On(v => v.Id <= 1000L),
                     z => z.SetProperty(q => q.Name, v => (v.Name + "+").Substring(0, 10)).On(u => u.Id <= 10000L),
-                    u => new { u.Id, TArgs = u.Name, u.Name });
+                    u => new { u.Id, TArgs = u.Name, Name = u.Name });
 
                 // Assert
                 Assert.AreEqual("""
@@ -900,7 +900,7 @@ namespace EFCore.ReturningExtensions.Tests
                         FArgs = v.Name,
                         Action3 = CustomDbFunctions.MergeAction().Substring(0, 1),
                         TArgs = u.Name,
-                        u.Name,
+                        Name = u.Name,
                         Action2 = CustomDbFunctions.MergeAction() + "1"
                     });
 

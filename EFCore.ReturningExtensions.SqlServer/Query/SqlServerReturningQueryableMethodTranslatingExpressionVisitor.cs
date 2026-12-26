@@ -2,7 +2,9 @@
 using EFCore.ReturningExtensions.Extensions;
 using EFCore.ReturningExtensions.SqlServer.Expressions;
 using EFCore.ReturningExtensions.SqlServer.Query.Extensions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.Internal;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -1598,7 +1600,10 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
             var setter = columnSetters![0];
             var column = setter.Column;
 
-            var body = ReplaceMemberExpressionVisitor.Replace(expression, RelationalDependencies.TypeMappingSource,
+            var body = ReplaceMemberExpressionVisitor.Replace(
+                expression,
+                QueryCompilationContext.Model,
+                RelationalDependencies.TypeMappingSource,
                 firstSource);
 
             TryTranslateSetters(
@@ -1619,6 +1624,88 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
         return result.AsReadOnly();
     }
 
+    private static ShapedQueryExpression BuildValuesShapedQueryExpression(ValuesExpression valuesExpression,
+        Type valuesExpressionType)
+    {
+        var valuesSelect = new SelectExpression(
+            alias: "source",
+            tables: [valuesExpression],
+            predicate: null,
+            groupBy: [],
+            having: null,
+            projections: [],
+            distinct: false,
+            orderings: [],
+            offset: null,
+            limit: null,
+            tags: new HashSet<string>(),
+            annotations: new Dictionary<string, IAnnotation>(),
+            sqlAliasManager: new SqlAliasManager(),
+            isMutable: true);
+
+        Expression valuesShaper;
+
+        var hasCompilerGeneratedAttribute =
+            valuesExpressionType.GetCustomAttributes(typeof(CompilerGeneratedAttribute), false).Length > 0;
+        var nameContainsAnonymousType = valuesExpressionType.FullName!.Contains("AnonymousType");
+        var isAnonymousType = hasCompilerGeneratedAttribute && nameContainsAnonymousType;
+
+        if (isAnonymousType)
+        {
+            var constructor = valuesExpressionType.GetConstructors().Single();
+            var properties = valuesExpressionType.GetProperties();
+            var shaperArguments = new List<Expression>();
+
+            foreach (var prop in properties)
+            {
+                var column = valuesSelect.CreateColumnExpression(
+                    valuesExpression,
+                    prop.Name,
+                    prop.PropertyType,
+                    typeMapping: null,
+                    columnNullable: true);
+
+                var projectionIndex = valuesSelect.AddToProjection(column);
+                shaperArguments.Add(new ProjectionBindingExpression(valuesSelect, projectionIndex, prop.PropertyType));
+            }
+
+            valuesShaper = Expression.New(constructor, shaperArguments, properties.Cast<MemberInfo>());
+        }
+        else if (valuesExpressionType.GetConstructor(
+                     BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes) is
+                 { } emptyCtor)
+        {
+            var properties = valuesExpressionType.GetProperties();
+            var newExpr = Expression.New(emptyCtor);
+
+            var bindings = new List<MemberBinding>();
+
+            foreach (var prop in properties)
+            {
+                var column = valuesSelect.CreateColumnExpression(
+                    valuesExpression,
+                    prop.Name,
+                    prop.PropertyType,
+                    typeMapping: null,
+                    columnNullable: true);
+
+                var projectionIndex = valuesSelect.AddToProjection(column);
+                var valueExpr = new ProjectionBindingExpression(
+                    valuesSelect, projectionIndex, prop.PropertyType);
+
+                bindings.Add(Expression.Bind(prop, valueExpr));
+            }
+
+            valuesShaper = Expression.MemberInit(newExpr, bindings);
+        }
+        else
+        {
+            throw new NotImplementedException("Not Implemented Yet");
+        }
+
+        return new ShapedQueryExpression(valuesSelect, valuesShaper);
+    }
+    
     private Expression? BuildPredicateExpression(ShapedQueryExpression shaped, LambdaExpression? expression,
         bool firstSource)
     {
@@ -1629,7 +1716,10 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
         }
         else if (expression.Body is not ConstantExpression { Value: bool constValue })
         {
-            var body = ReplaceMemberExpressionVisitor.Replace(expression, RelationalDependencies.TypeMappingSource,
+            var body = ReplaceMemberExpressionVisitor.Replace(
+                expression,
+                QueryCompilationContext.Model,
+                RelationalDependencies.TypeMappingSource,
                 firstSource);
 
             var predicateHost = TranslateWhere(
@@ -1654,48 +1744,7 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
         return value;
     }
 
-    private static ShapedQueryExpression BuildValuesShapedQueryExpression(ValuesExpression valuesExpression,
-        Type valuesExpressionType)
-    {
-        var valuesSelect = new SelectExpression(
-            alias: "source",
-            tables: [valuesExpression],
-            predicate: null,
-            groupBy: [],
-            having: null,
-            projections: [],
-            distinct: false,
-            orderings: [],
-            offset: null,
-            limit: null,
-            tags: new HashSet<string>(),
-            annotations: new Dictionary<string, IAnnotation>(),
-            sqlAliasManager: new SqlAliasManager(),
-            isMutable: true);
 
-        var constructor = valuesExpressionType.GetConstructors().Single();
-        var properties = valuesExpressionType.GetProperties();
-        var shaperArguments = new List<Expression>();
-
-        foreach (var prop in properties)
-        {
-            // Create a ColumnExpression referencing the column in valuesExpression
-            var column = valuesSelect.CreateColumnExpression(
-                valuesExpression,
-                prop.Name, // Must match the column name defined in your ValuesExpression
-                prop.PropertyType,
-                typeMapping: null, // Or supply RelationalTypeMapping via IRelationalTypeMappingSource
-                columnNullable: true);
-
-            // Project it out of valuesSelect and read it from ValueBuffer in the shaper
-            var projectionIndex = valuesSelect.AddToProjection(column);
-            shaperArguments.Add(new ProjectionBindingExpression(valuesSelect, projectionIndex, prop.PropertyType));
-        }
-
-        var valuesShaper = Expression.New(constructor, shaperArguments, properties.Cast<MemberInfo>());
-
-        return new ShapedQueryExpression(valuesSelect, valuesShaper);
-    }
 
     protected override ShapedQueryExpression TranslateSelect(ShapedQueryExpression source, LambdaExpression selector)
     {
@@ -1856,24 +1905,26 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
 
     private class ReplaceMemberExpressionVisitor : ExpressionVisitor
     {
-        private readonly List<Type> _paramTypes = [];
+        private readonly List<ParameterExpression> _params = [];
+        private readonly IModel _model;
         private readonly IRelationalTypeMappingSource _typeMappingSource;
         private readonly bool _firstSource;
 
-        private ReplaceMemberExpressionVisitor(IRelationalTypeMappingSource typeMappingSource, bool firstSource)
+        private ReplaceMemberExpressionVisitor(IModel model, IRelationalTypeMappingSource typeMappingSource, bool firstSource)
         {
+            _model = model;
             _typeMappingSource = typeMappingSource;
             _firstSource = firstSource;
         }
 
-        public static Expression Replace(LambdaExpression node, IRelationalTypeMappingSource typeMappingSource,
+        public static Expression Replace(LambdaExpression node, IModel model, IRelationalTypeMappingSource typeMappingSource,
             bool firstSource)
         {
-            var visitor = new ReplaceMemberExpressionVisitor(typeMappingSource, firstSource);
+            var visitor = new ReplaceMemberExpressionVisitor(model, typeMappingSource, firstSource);
 
             foreach (var x in node.Parameters)
             {
-                visitor._paramTypes.Add(x.Type);
+                visitor._params.Add(x);
             }
 
             return visitor.Visit(node.Body);
@@ -1884,13 +1935,13 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
             if (node.Expression is ParameterExpression p)
             {
                 var column = new ColumnExpression(
-                    node.Member.Name,
+                    GetColumnName(_model, p.Type, node.Member.Name),
                     p.Name!,
                     node.Type,
                     _typeMappingSource.GetMapping(node.Type),
                     false);
 
-                if (node.Expression.Type == _paramTypes[0] && _firstSource)
+                if (node.Expression == _params[0] && _firstSource)
                 {
                     return new MergeSourceColumnExpression(column);
                 }
@@ -1900,6 +1951,25 @@ public class SqlServerReturningQueryableMethodTranslatingExpressionVisitor : Sql
 
             return base.VisitMember(node);
         }
+
+        private static string GetColumnName(IModel model, Type clrEntityType, string propertyName)
+        {
+            var entityType = model.FindEntityType(clrEntityType);
+            if (entityType == null)
+                return propertyName;
+
+            var property = entityType.FindProperty(propertyName);
+            if (property == null)
+                return propertyName;
+
+            var tableName = entityType.GetTableName();
+            if (tableName == null)
+                return propertyName;
+
+            var storeObject = StoreObjectIdentifier.Table(tableName, entityType.GetSchema());
+            return property.GetColumnName(storeObject)!;
+        }
+
     }
 
     private class AliasReplaceColumnExpressionVisitor : ExpressionVisitor

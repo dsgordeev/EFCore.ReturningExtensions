@@ -1,4 +1,5 @@
-﻿using EFCore.ReturningExtensions.Expressions;
+﻿using System.Collections.Concurrent;
+using EFCore.ReturningExtensions.Expressions;
 using EFCore.ReturningExtensions.Npgsql.Expressions;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -537,18 +538,17 @@ public class NpgsqlReturningQuerySqlGenerator(
         }
 
         var requiresOldValues = oldColumnCollector.DeletedColumns.Count > 0;
-        var useCteWithMerge = requiresOldValues && _postgresVersion.Major <= 17;
+        // PostgreSQL 18 introduced OLD/NEW aliases in INSERT ... ON CONFLICT ... RETURNING
+        var useCteWithUpsert = requiresOldValues && _postgresVersion.Major <= 17;
 
         const string oldAlias = "OLD";
+        const string excludedAlias = "EXCLUDED";
 
-        var joinKeyColumns = new List<ColumnExpression>();
+        var conflictKeyColumns = UniqueColumnCollector.ExtractColumns(alias, [expression.MatchPredicate]);
 
-        if (useCteWithMerge)
+        if (useCteWithUpsert)
         {
-            var columns = UniqueColumnCollector.ExtractColumns(alias, [expression.MatchPredicate]);
-            joinKeyColumns.AddRange(columns);
-
-            var prevColumns = joinKeyColumns
+            var prevColumns = conflictKeyColumns
                 .Concat(oldColumnCollector.DeletedColumns)
                 .GroupBy(c => c.Name)
                 .Select(g => g.First())
@@ -568,156 +568,89 @@ public class NpgsqlReturningQuerySqlGenerator(
                 Sql.AppendLine();
                 Sql.Append("FROM ");
                 Sql.AppendLine(Dependencies.SqlGenerationHelper.DelimitIdentifier(table.Name));
+                Sql.AppendLine("FOR UPDATE");
             }
             Sql.AppendLine("),");
-            Sql.Append(alias);
+            Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(alias));
             Sql.AppendLine(" AS (");
             Sql.Indent();
         }
 
-        var tableAliasReplacer = new MergeColumnAliasReplacer(alias, sourceAlias);
+        // Resolve insert column names from either ValuesExpression or TableValuesExpression
+        IReadOnlyList<string> insertColumnNames = expression.ValuesExpression is not null
+            ? expression.ValuesExpression.ColumnNames
+            : ((SelectExpression)expression.TableValuesExpression!).Projection
+                .Select(p => p.Alias ?? (p.Expression as ColumnExpression)?.Name
+                    ?? throw new InvalidOperationException("Unable to determine target column name from TableValuesExpression projection."))
+                .ToList();
 
-        Sql.Append("MERGE INTO ");
+        // INSERT INTO "table" AS "alias" ("col1", "col2", ...)
+        Sql.Append("INSERT INTO ");
         Visit(table);
-        Sql.AppendLine();
-        Sql.AppendLine("USING ( ");
-        using (Sql.Indent())
+        Sql.Append(" (");
+        for (var i = 0; i < insertColumnNames.Count; i++)
         {
-            if (expression.TableValuesExpression is not null)
-            {
-                Visit(expression.TableValuesExpression);
-            }
-            else if (expression.ValuesExpression is not null)
-            {
-                GenerateValues(expression.ValuesExpression);
-            }
+            if (i > 0) Sql.Append(", ");
+            Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(insertColumnNames[i]));
         }
+        Sql.AppendLine(")");
 
-        Sql.Append(") AS ");
-        Sql.Append($"{Dependencies.SqlGenerationHelper.DelimitIdentifier(sourceAlias)} ");
+        // Source rows: either VALUES (...) or SELECT ...
         if (expression.ValuesExpression is not null)
         {
-            Sql.Append("(");
-            for (var i = 0; i < expression.ValuesExpression.ColumnNames.Count; i++)
-            {
-                if (i > 0) Sql.Append(", ");
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(expression.ValuesExpression.ColumnNames[i]));
-            }
-            Sql.Append(")");
+            GenerateValues(expression.ValuesExpression);
+            Sql.AppendLine();
+        }
+        else if (expression.TableValuesExpression is not null)
+        {
+            Visit(expression.TableValuesExpression);
+            Sql.AppendLine();
         }
 
-        Sql.AppendLine();
-        Sql.Append("ON ");
-        Visit(tableAliasReplacer.Visit(expression.MatchPredicate));
-
-        if (expression.UpdateColumnValueSetters != null!)
+        // ON CONFLICT ("key1", "key2")
+        Sql.Append("ON CONFLICT (");
+        for (var i = 0; i < conflictKeyColumns.Count; i++)
         {
-            Sql.AppendLine().AppendLine();
-            Sql.Append("WHEN MATCHED ");
-            if (expression.UpdatePredicate != null!)
-            {
-                Sql.Append("AND ");
-                Visit(tableAliasReplacer.Visit(expression.UpdatePredicate));
-                Sql.Append(" ");
-            }
-
-            Sql.AppendLine("THEN ");
-
-            if (expression.UpdateColumnValueSetters.Count > 0)
-            {
-                var updateSetter = expression.UpdateColumnValueSetters;
-                Sql.AppendLine("UPDATE SET ");
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetter[0].Column.Name));
-                Sql.Append(" = ");
-                Visit(tableAliasReplacer.Visit(updateSetter[0].Value));
-                using (Sql.Indent())
-                {
-                    foreach (var x in updateSetter.Skip(1))
-                    {
-                        Sql.AppendLine(",");
-                        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(x.Column.Name));
-                        Sql.Append(" = ");
-                        Visit(tableAliasReplacer.Visit(x.Value));
-                    }
-                }
-            }
-            else
-            {
-                Sql.AppendLine("DELETE ");
-            }
-        }
-
-        Sql.AppendLine().AppendLine();
-        Sql.Append("WHEN NOT MATCHED BY TARGET ");
-        if (expression.InsertPredicate != null!)
-        {
-            Sql.Append("AND ");
-            Visit(new MergeInsertColumnAliasReplacer(sourceAlias).Visit(expression.InsertPredicate));
-            Sql.Append(" ");
-        }
-        Sql.AppendLine("THEN ");
-        Sql.Append("INSERT (");
-        var insertSetters = expression.InsertColumnValueSetters;
-        var aliasVisitor1 = new MergeInsertColumnAliasReplacer("");
-        var f = true;
-        foreach (var x in insertSetters)
-        {
-            if (!f) Sql.Append(", ");
-            f = false;
-            Visit(aliasVisitor1.Visit(x.Column));
-        }
-        Sql.Append(") VALUES (");
-        f = true;
-        foreach (var x in insertSetters)
-        {
-            if (!f) Sql.Append(", ");
-            f = false;
-            Visit(aliasVisitor1.Visit(x.Value));
+            if (i > 0) Sql.Append(", ");
+            Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(conflictKeyColumns[i].Name));
         }
         Sql.Append(") ");
 
-        if (expression.DeleteColumnValueSetters != null!)
+        // DO UPDATE SET ... | DO NOTHING
+        if (expression.UpdateColumnValueSetters is { Count: > 0 } updateSetters)
         {
-            Sql.AppendLine().AppendLine();
-            Sql.Append("WHEN NOT MATCHED BY SOURCE ");
-            if (expression.DeletePredicate != null!)
-            {
-                Sql.Append("AND ");
-                Visit(tableAliasReplacer.Visit(expression.DeletePredicate));
-                Sql.Append(" ");
-            }
+            var excludedAliasReplacer = new MergeColumnAliasReplacer(alias, excludedAlias);
 
-            Sql.AppendLine("THEN ");
-
-            if (expression.DeleteColumnValueSetters.Count > 0)
+            Sql.AppendLine("DO UPDATE SET");
+            using (Sql.Indent())
             {
-                Sql.AppendLine("UPDATE SET ");
-                var updateSetters2 = expression.DeleteColumnValueSetters;
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetters2[0].Column.Name));
-                Sql.Append(" = ");
-                Visit(tableAliasReplacer.Visit(updateSetters2[0].Value));
-                using (Sql.Indent())
+                for (var i = 0; i < updateSetters.Count; i++)
                 {
-                    foreach (var x in updateSetters2.Skip(1))
-                    {
-                        Sql.AppendLine(",");
-                        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(x.Column.Name));
-                        Sql.Append(" = ");
-                        Visit(tableAliasReplacer.Visit(x.Value));
-                    }
+                    if (i > 0) Sql.AppendLine(",");
+                    Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetters[i].Column.Name));
+                    Sql.Append(" = ");
+                    Visit(excludedAliasReplacer.Visit(updateSetters[i].Value));
                 }
             }
-            else
+
+            if (expression.UpdatePredicate is not null)
             {
-                Sql.AppendLine("DELETE ");
+                Sql.AppendLine();
+                Sql.Append("WHERE ");
+                Visit(excludedAliasReplacer.Visit(expression.UpdatePredicate));
             }
         }
-
-        Sql.AppendLine().AppendLine();
-
-        if (!useCteWithMerge)
+        else
         {
-            var returningValuesVisitor = new ReturningColumnAliasReplacer(alias, alias, "OLD");
+            Sql.Append("DO NOTHING");
+        }
+
+        Sql.AppendLine();
+
+        // RETURNING clause (PG 18+ native OLD/NEW vs. PG 17 CTE wrapper)
+        if (!useCteWithUpsert)
+        {
+            var returningValuesVisitor = new ReturningColumnAliasReplacer(alias, alias, oldAlias);
             Sql.Append("RETURNING ");
             for (var i = 0; i < expression.Projections.Count; i++)
             {
@@ -734,20 +667,12 @@ public class NpgsqlReturningQuerySqlGenerator(
                 if (i > 0) Sql.Append(", ");
                 Visit(columns[i]);
             }
-            var mergeActionName = MergeActionColumnCollector.MergeActionName(columns, expression.Projections);
-            if (mergeActionName != null)
-            {
-                Sql.Append($", merge_action() AS {Dependencies.SqlGenerationHelper.DelimitIdentifier(mergeActionName)}");
-            }
 
             Sql.DecrementIndent();
             Sql.AppendLine();
             Sql.AppendLine(")");
 
-
-            ExpressionVisitor returningValuesVisitor = mergeActionName == null
-                ? new ReturningColumnAliasReplacer(alias, alias, oldAlias)
-                : new CteReturningColumnAliasReplacer(alias, alias, oldAlias, mergeActionName);
+            var returningValuesVisitor = new ReturningColumnAliasReplacer(alias, alias, oldAlias);
             Sql.Append("SELECT ");
             for (var i = 0; i < expression.Projections.Count; i++)
             {
@@ -757,22 +682,22 @@ public class NpgsqlReturningQuerySqlGenerator(
 
             Sql.AppendLine();
             Sql.Append("FROM ");
-            Sql.AppendLine(alias);
+            Sql.AppendLine(Dependencies.SqlGenerationHelper.DelimitIdentifier(alias));
 
             Sql.Append("LEFT JOIN ");
             Sql.Append(oldAlias);
             Sql.Append(" ON ");
-            for (var i = 0; i < joinKeyColumns.Count; i++)
+            for (var i = 0; i < conflictKeyColumns.Count; i++)
             {
                 if (i > 0) Sql.Append(" AND ");
-                var keyName = joinKeyColumns[i].Name;
+                var keyName = Dependencies.SqlGenerationHelper.DelimitIdentifier(conflictKeyColumns[i].Name);
                 Sql.Append(oldAlias);
                 Sql.Append(".");
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(keyName));
+                Sql.Append(keyName);
                 Sql.Append(" = ");
-                Sql.Append(alias);
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(alias));
                 Sql.Append(".");
-                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(keyName));
+                Sql.Append(keyName);
             }
         }
 
@@ -814,7 +739,7 @@ public class NpgsqlReturningQuerySqlGenerator(
     {
         if (columnExpression.TableAlias.Length > 0)
         {
-            Sql.Append(columnExpression.TableAlias is "NEW" or "OLD"
+            Sql.Append(columnExpression.TableAlias is "NEW" or "OLD" or "EXCLUDED"
                 ? columnExpression.TableAlias
                 : Dependencies.SqlGenerationHelper.DelimitIdentifier(columnExpression.TableAlias));
 
@@ -822,7 +747,7 @@ public class NpgsqlReturningQuerySqlGenerator(
         }
 
         Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(columnExpression.Name));
-
+        
         return columnExpression;
     }
 
@@ -1033,6 +958,42 @@ public class NpgsqlReturningQuerySqlGenerator(
     }
 
     private class MergeColumnAliasReplacer(string x, string y) : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is MergeTargetColumnExpression columnExpression1)
+            {
+                return new ColumnExpression(
+                    columnExpression1.Name,
+                    x,
+                    columnExpression1.Type,
+                    columnExpression1.TypeMapping,
+                    columnExpression1.IsNullable);
+            }
+            if (node is MergeSourceColumnExpression columnExpression2)
+            {
+                return new ColumnExpression(
+                    columnExpression2.Name,
+                    y,
+                    columnExpression2.Type,
+                    columnExpression2.TypeMapping,
+                    columnExpression2.IsNullable);
+            }
+            if (node is ColumnExpression columnExpression3)
+            {
+                return new ColumnExpression(
+                    columnExpression3.Name,
+                    x,
+                    columnExpression3.Type,
+                    columnExpression3.TypeMapping,
+                    columnExpression3.IsNullable);
+            }
+
+            return base.VisitExtension(node);
+        }
+    }
+
+    private class UpsertColumnAliasReplacer(string x, string y) : ExpressionVisitor
     {
         protected override Expression VisitExtension(Expression node)
         {
