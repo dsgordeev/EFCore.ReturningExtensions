@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore.Storage;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using ReturningQueryableMethodTranslatingExpressionVisitor = EFCore.ReturningExtensions.Sqlite.Query.SqliteReturningQueryableMethodTranslatingExpressionVisitor;
 using ReturningExtensionsOptionsExtension = EFCore.ReturningExtensions.Sqlite.Extensions.SqliteDbContextOptionsBuilderExtensions.ReturningExtensionsSqliteOptionsExtension;
 
 namespace EFCore.ReturningExtensions.Sqlite.Query;
@@ -39,86 +38,6 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
         relationalDependencies,
         queryCompilationContext)
 {
-    private static readonly MethodInfo BuildUpdateSettersNewArrayExpressionMethodInfo = typeof(ReturningQueryableMethodTranslatingExpressionVisitor)
-        .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-        .Single(m => m.Name == nameof(BuildNewArrayExpression) &&
-                     m.GetParameters()[0].ParameterType
-                         .GetGenericArguments()[0]
-                         .GetGenericArguments()[0]
-                         .GetGenericTypeDefinition() == typeof(UpdateSettersBuilder<>))
-        .GetGenericMethodDefinition();
-
-    private static NewArrayExpression BuildNewArrayExpression<TSource>(Expression<Action<UpdateSettersBuilder<TSource>>> setPropertyCalls)
-    {
-        var setterBuilder = new UpdateSettersBuilder<TSource>();
-        setPropertyCalls.Compile()(setterBuilder);
-        return setterBuilder.BuildSettersExpression();
-    }
-
-    private static readonly MethodInfo BuildMergeUpdateSettersNewArrayExpressionMethodInfo = typeof(ReturningQueryableMethodTranslatingExpressionVisitor)
-        .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-        .Single(m => m.Name == nameof(BuildNewArrayExpression) &&
-                     m.GetParameters()[0].ParameterType
-                         .GetGenericArguments()[0]
-                         .GetGenericArguments()[0]
-                         .GetGenericTypeDefinition() == typeof(MergeSettersBuilder.WhenMatch<,>))
-        .GetGenericMethodDefinition();
-
-    private static NewArrayExpression BuildNewArrayExpression<TSource, TTarget>(Expression<Action<MergeSettersBuilder.WhenMatch<TSource, TTarget>>> setPropertyCalls)
-    {
-        var setterBuilder = new MergeSettersBuilder.WhenMatch<TSource, TTarget>();
-        setPropertyCalls.Compile()(setterBuilder);
-        return setterBuilder.BuildSettersExpression();
-    }
-
-    private static readonly MethodInfo BuildMergeUpdateSettersPredicateLambdaExpressionMethodInfo = typeof(ReturningQueryableMethodTranslatingExpressionVisitor)
-        .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-        .Single(m => m.Name == nameof(BuildLambdaExpressionPredicate) &&
-                     m.GetParameters()[0].ParameterType
-                         .GetGenericArguments()[0]
-                         .GetGenericArguments()[0]
-                         .GetGenericTypeDefinition() == typeof(MergeSettersBuilder.WhenMatch<,>))
-        .GetGenericMethodDefinition();
-
-    private static LambdaExpression? BuildLambdaExpressionPredicate<TSource, TTarget>(Expression<Action<MergeSettersBuilder.WhenMatch<TSource, TTarget>>> setPropertyCalls)
-    {
-        var setterBuilder = new MergeSettersBuilder.WhenMatch<TSource, TTarget>();
-        setPropertyCalls.Compile()(setterBuilder);
-        return setterBuilder.BuildPredicate();
-    }
-
-    private static readonly MethodInfo BuildMergeInsertSettersNewArrayExpressionMethodInfo = typeof(ReturningQueryableMethodTranslatingExpressionVisitor)
-        .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-        .Single(m => m.Name == nameof(BuildNewArrayExpression) &&
-                     m.GetParameters()[0].ParameterType
-                         .GetGenericArguments()[0]
-                         .GetGenericArguments()[0]
-                         .GetGenericTypeDefinition() == typeof(MergeSettersBuilder.WhenNotMatchByTarget<,>))
-        .GetGenericMethodDefinition();
-
-    private static NewArrayExpression BuildNewArrayExpression<TSource, TTarget>(Expression<Action<MergeSettersBuilder.WhenNotMatchByTarget<TSource, TTarget>>> setPropertyCalls)
-    {
-        var whenNotMatchedActionBuilder = new MergeSettersBuilder.WhenNotMatchByTarget<TSource, TTarget>();
-        setPropertyCalls.Compile()(whenNotMatchedActionBuilder);
-        return whenNotMatchedActionBuilder.BuildSettersExpression();
-    }
-
-    private static readonly MethodInfo BuildMergeDeleteSettersNewArrayExpressionMethodInfo = typeof(ReturningQueryableMethodTranslatingExpressionVisitor)
-        .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-        .Single(m => m.Name == nameof(BuildNewArrayExpression) &&
-                     m.GetParameters()[0].ParameterType
-                         .GetGenericArguments()[0]
-                         .GetGenericArguments()[0]
-                         .GetGenericTypeDefinition() == typeof(MergeSettersBuilder.WhenNotMatchBySource<>))
-        .GetGenericMethodDefinition();
-
-    private static NewArrayExpression BuildNewArrayExpression<TTarget>(Expression<Action<MergeSettersBuilder.WhenNotMatchBySource<TTarget>>> setPropertyCalls)
-    {
-        var whenNotMatchedBySourceActionBuilder = new MergeSettersBuilder.WhenNotMatchBySource<TTarget>();
-        setPropertyCalls.Compile()(whenNotMatchedBySourceActionBuilder);
-        return whenNotMatchedBySourceActionBuilder.BuildSettersExpression();
-    }
-
     protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
     {
         var method = methodCallExpression.Method;
@@ -257,7 +176,7 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
 
                         if (methodCallExpression.Arguments[1] is not NewArrayExpression newArrayExpression)
                         {
-                            var buildNewArrayExpression = BuildUpdateSettersNewArrayExpressionMethodInfo.MakeGenericMethod(shapedQueryExpression.Type.GetGenericArguments()[0]);
+                            var buildNewArrayExpression = UpdateMethods.BuildUpdateSettersNewArrayExpressionMethodInfo.MakeGenericMethod(shapedQueryExpression.Type.GetGenericArguments()[0]);
                             var expression = buildNewArrayExpression.Invoke(null, [methodCallExpression.Arguments[1]])!;
                             newArrayExpression = (NewArrayExpression)expression;
                         }
@@ -881,7 +800,7 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
                                 else
                                 {
                                     var buildNewArrayExpression =
-                                        BuildMergeUpdateSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
+                                        MergeMethods.BuildMergeUpdateSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
                                             valuesExpressionType,
                                             shapedQueryExpression.Type.GetGenericArguments()[0]);
                                     var expression = buildNewArrayExpression.Invoke(null, [whenMatched])!;
@@ -899,7 +818,7 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
                             if (UnwrapLambdaFromQuote(whenMatchedCriteria) is not { } predicate)
                             {
                                 var buildPredicateLambdaExpression =
-                                    BuildMergeUpdateSettersPredicateLambdaExpressionMethodInfo.MakeGenericMethod(
+                                    MergeMethods.BuildMergeUpdateSettersPredicateLambdaExpressionMethodInfo.MakeGenericMethod(
                                         valuesExpressionType,
                                         shapedQueryExpression.Type.GetGenericArguments()[0]);
                                 var expression = buildPredicateLambdaExpression.Invoke(null, [whenMatched])!;
@@ -916,7 +835,7 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
                             if (whenNotMatched is not NewArrayExpression newArrayExpression1)
                             {
                                 var buildNewArrayExpression =
-                                    BuildMergeInsertSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
+                                    MergeMethods.BuildMergeInsertSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
                                         valuesExpressionType,
                                         shapedQueryExpression.Type.GetGenericArguments()[0]);
                                 var expression = buildNewArrayExpression.Invoke(null, [whenNotMatched])!;
@@ -959,7 +878,7 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
                                 else
                                 {
                                     var buildNewArrayExpression =
-                                        BuildMergeDeleteSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
+                                        MergeMethods.BuildMergeDeleteSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
                                             shapedQueryExpression.Type.GetGenericArguments()[0]);
                                     var expression = buildNewArrayExpression.Invoke(null, [whenNotMatchedBySource])!;
                                     newArrayExpression2 = (NewArrayExpression)expression;
@@ -1079,6 +998,571 @@ public class SqliteReturningQueryableMethodTranslatingExpressionVisitor(
                 }
             }
         }
+        if (method.DeclaringType == typeof(ReturningUpsertExpressionExtensions))
+        {
+            var source = Visit(methodCallExpression.Arguments[0]);
+            if (source is ShapedQueryExpression shapedQueryExpression)
+            {
+                var genericMethod = method.IsGenericMethod ? method.GetGenericMethodDefinition() : null;
+                switch (method.Name)
+                {
+                    case var x
+                        when x == ReturningUpsertExpressionExtensions.InternalUpsertedQueryableMethodInfo.Name
+                             && genericMethod == ReturningUpsertExpressionExtensions.InternalUpsertedQueryableMethodInfo
+                             || x == ReturningUpsertExpressionExtensions.InternalUpserted2QueryableMethodInfo.Name
+                             && genericMethod == ReturningUpsertExpressionExtensions.InternalUpserted2QueryableMethodInfo
+                             || x == ReturningUpsertExpressionExtensions.UpsertedQueryableMethodInfo.Name
+                             && genericMethod == ReturningUpsertExpressionExtensions.UpsertedQueryableMethodInfo
+                             || x == ReturningUpsertExpressionExtensions.Upserted2QueryableMethodInfo.Name
+                             && genericMethod == ReturningUpsertExpressionExtensions.Upserted2QueryableMethodInfo:
+                        List<ProjectionExpression> projections;
+                        List<Expression> projectionsClientProjections = [];
+                        Dictionary<string, string> aliasMap = [];
+                        ValuesExpression? valuesExpression = null;
+                        Type valuesExpressionType = null!;
+                        Expression? tableValuesExpression = null;
+                        Expression matchPredicate = null!;
+
+                        var full = methodCallExpression.Arguments.Count == 11;
+
+                        var whenMatched = methodCallExpression.Arguments[4];
+                        var whenMatchedCriteria = full
+                            ? methodCallExpression.Arguments[5]
+                            : null;
+                        var whenNotMatched = full
+                            ? methodCallExpression.Arguments[6]
+                            : methodCallExpression.Arguments[6 - 1];
+                        var whenNotMatchedCriteria = full
+                            ? methodCallExpression.Arguments[7]
+                            : null;
+                        var whenNotMatchedBySource = full
+                            ? methodCallExpression.Arguments[8]
+                            : methodCallExpression.Arguments[8 - 2];
+                        var whenNotBySourceMatchedCriteria = full
+                            ? methodCallExpression.Arguments[9]
+                            : null;
+
+                        var selectorExpression = full
+                            ? methodCallExpression.Arguments[10]
+                            : methodCallExpression.Arguments[10 - 3];
+                        {
+                            {
+                                if (methodCallExpression.Arguments[1] is ConstantExpression
+                                    {
+                                        Value: IEnumerable<object> v
+                                    })
+                                {
+                                    PropertyInfo[]? ps = null;
+                                    List<string>? columnNames = null;
+                                    var rowValues = new List<RowValueExpression>();
+
+                                    foreach (var entity in v)
+                                    {
+                                        if (ps is null)
+                                        {
+                                            valuesExpressionType = entity.GetType();
+                                            ps = [.. valuesExpressionType.GetProperties().Where(z => z.CanRead)];
+                                            columnNames = [.. ps.Select(p => p.Name)];
+                                        }
+
+                                        var rowConstants = new List<SqlExpression>(ps.Length);
+
+                                        foreach (var prop in ps)
+                                        {
+                                            var rawValue = prop.GetValue(entity);
+                                            var mapping = rawValue != null
+                                                ? RelationalDependencies.TypeMappingSource.FindMapping(rawValue.GetType())
+                                                : RelationalTypeMapping.NullMapping;
+                                            var constantExpr =
+                                                new SqlConstantExpression(rawValue, prop.PropertyType, mapping);
+                                            rowConstants.Add(constantExpr);
+                                        }
+
+                                        rowValues.Add(new RowValueExpression(rowConstants));
+                                    }
+
+                                    if (ps != null && columnNames != null)
+                                    {
+                                        valuesExpression = new ValuesExpression(
+                                            alias: "source",
+                                            rowValues: rowValues,
+                                            columnNames: columnNames);
+                                    }
+                                }
+                                else if (methodCallExpression.Arguments[1] is InlineQueryRootExpression inline)
+                                {
+                                    PropertyInfo[]? ps = null;
+                                    List<string>? columnNames = null;
+                                    var rowValues = new List<RowValueExpression>();
+
+                                    foreach (var value in inline.Values)
+                                    {
+                                        if (value is ConstantExpression { Value: { } entity })
+                                        {
+                                            if (ps is null)
+                                            {
+                                                valuesExpressionType = entity.GetType();
+                                                ps = [.. valuesExpressionType.GetProperties().Where(z => z.CanRead)];
+                                                columnNames = [.. ps.Select(p => p.Name)];
+                                            }
+
+                                            var rowConstants = new List<SqlExpression>(ps.Length);
+
+                                            foreach (var prop in ps)
+                                            {
+                                                var rawValue = prop.GetValue(entity);
+                                                var mapping = rawValue != null
+                                                    ? RelationalDependencies.TypeMappingSource.FindMapping(
+                                                        rawValue.GetType())
+                                                    : RelationalTypeMapping.NullMapping;
+                                                var constantExpr =
+                                                    new SqlConstantExpression(rawValue, prop.PropertyType, mapping);
+                                                rowConstants.Add(constantExpr);
+                                            }
+
+                                            rowValues.Add(new RowValueExpression(rowConstants));
+                                        }
+                                    }
+
+                                    if (ps != null && columnNames != null)
+                                    {
+                                        valuesExpression = new ValuesExpression(
+                                            alias: "source",
+                                            rowValues: rowValues,
+                                            columnNames: columnNames);
+                                    }
+                                }
+                                else
+                                {
+                                    var shaped = (ShapedQueryExpression)Visit(methodCallExpression.Arguments[1]);
+                                    valuesExpressionType = shaped.Type.GetGenericArguments()[0];
+                                    tableValuesExpression = (SelectExpression)shaped.QueryExpression;
+                                    ((SelectExpression)tableValuesExpression)
+                                        .ApplyProjection(
+                                            shaped.ShaperExpression,
+                                            shaped.ResultCardinality,
+                                            ((RelationalQueryCompilationContext)QueryCompilationContext)
+                                            .QuerySplittingBehavior.GetValueOrDefault());
+                                }
+                            }
+
+                            var projectionsSource = Visit(methodCallExpression.Arguments[0]);
+
+                            var selector = UnwrapLambdaFromQuote(selectorExpression);
+
+                            var projectionsSelect = TranslateSelect(
+                                (ShapedQueryExpression)projectionsSource, selector);
+
+                            var deletedList = new List<List<bool>>();
+                            var deletedOnly = false;
+
+                            if (selector.Parameters[0] == selector.Body)
+                            {
+                            }
+                            else if (selector.Parameters.Count > 1 && selector.Parameters[1] == selector.Body)
+                            {
+                                deletedOnly = true;
+                            }
+                            else if (selector.Body is NewExpression or MemberInitExpression)
+                            {
+                                var arguments = selector.Body switch
+                                {
+                                    NewExpression anonymousType => anonymousType.Arguments,
+                                    MemberInitExpression initExpression => initExpression.Bindings.Cast<MemberAssignment>()
+                                        .Select(z => z.Expression),
+                                    _ => throw new ArgumentOutOfRangeException()
+                                };
+
+                                foreach (var argument in arguments)
+                                {
+                                    var list = new List<MemberExpression>();
+                                    new MemberExpressionVisitor(list).Visit(argument);
+                                    var deleted = list
+                                        .Select(m => m.Expression != selector.Parameters[0])
+                                        .ToList();
+
+                                    deletedList.Add(deleted);
+                                }
+                            }
+                            else throw new InvalidOperationException();
+
+                            var projectionsSelectQueryExpression = (SelectExpression)projectionsSelect.QueryExpression;
+
+                            projectionsSelectQueryExpression
+                                .ApplyProjection(
+                                    projectionsSelect.ShaperExpression,
+                                    projectionsSelect.ResultCardinality,
+                                    ((RelationalQueryCompilationContext)QueryCompilationContext)
+                                    .QuerySplittingBehavior.GetValueOrDefault());
+
+                            projections = [.. projectionsSelectQueryExpression.Projection];
+
+                            if (selector.Body is NewExpression newExpression &&
+                                newExpression.Arguments.Count > projections.Count)
+                            {
+                                var projectionsClone = projections.ToArray();
+
+                                var projectionKeyIndexMap = newExpression.Arguments
+                                    .GroupBy(z =>
+                                        ReplacingExpressionVisitor
+                                            .Replace(selector.Parameters[^1], selector.Parameters[0], z).ToString())
+                                    .Select((z, i) => (z, i))
+                                    .ToDictionary(z => z.z.Key, z => z.i);
+
+                                projections =
+                                [
+                                    .. newExpression.Arguments
+                                    .Select(v =>
+                                        ReplacingExpressionVisitor
+                                            .Replace(selector.Parameters[^1], selector.Parameters[0], v).ToString())
+                                    .Select(k => projectionKeyIndexMap[k]).Select((index, i) =>
+                                        new ProjectionExpression(projectionsClone[index].Expression,
+                                            newExpression.Members![i].Name))
+                                ];
+                            }
+
+                            if (selector.Body is MemberInitExpression initExpression2)
+                            {
+                                var arguments = initExpression2.Bindings.Cast<MemberAssignment>().Select(z => z.Expression)
+                                    .ToArray();
+                                if (arguments.Length > projections.Count)
+                                {
+                                    var projectionsClone = projections.ToArray();
+
+                                    var projectionKeyIndexMap = arguments
+                                        .GroupBy(z =>
+                                            ReplacingExpressionVisitor
+                                                .Replace(selector.Parameters[^1], selector.Parameters[0], z).ToString())
+                                        .Select((z, i) => (z, i))
+                                        .ToDictionary(z => z.z.Key, z => z.i);
+
+                                    projections =
+                                    [
+                                        .. arguments
+                                        .Select(v =>
+                                            ReplacingExpressionVisitor.Replace(selector.Parameters[^1],
+                                                selector.Parameters[0], v).ToString())
+                                        .Select(k => projectionKeyIndexMap[k]).Select((index, i) =>
+                                            new ProjectionExpression(projectionsClone[index].Expression,
+                                                initExpression2.Bindings[i].Member.Name))
+                                    ];
+                                }
+                            }
+
+                            var clientProjectionField = typeof(SelectExpression).GetField("_clientProjections",
+                                BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.GetField)!;
+                            var clientProjectionValue =
+                                (List<Expression>)clientProjectionField.GetValue(projectionsSelect.QueryExpression)!;
+                            projectionsClientProjections.AddRange(clientProjectionValue);
+
+                            for (var i = 0; i < projections.Count; i++)
+                            {
+                                if (deletedList.Count > 0 && i < deletedList.Count && deletedList[i].Count > 0)
+                                {
+                                    var flags = deletedList[i];
+
+                                    projections[i] = (ProjectionExpression)
+                                        new ListedColumnExpressionVisitor(flags).Visit(projections[i]);
+                                }
+                                else if (deletedOnly)
+                                {
+                                    projections[i] = (ProjectionExpression)
+                                        new DeletedColumnExpressionVisitor().Visit(projections[i]);
+                                }
+                            }
+
+                            foreach (var table in projectionsSelectQueryExpression.Tables)
+                            {
+                                var patternAlias = table switch
+                                {
+                                    TableExpression t => t.Alias,
+                                    JoinExpressionBase t => t.Table.Alias,
+                                    _ => throw new InvalidOperationException(nameof(TableExpression.Alias))
+                                };
+
+                                aliasMap.Add(patternAlias!, null!);
+                            }
+                        }
+
+                        if (tableValuesExpression != null)
+                        {
+                            var t = shapedQueryExpression.Type.GetGenericArguments()[0];
+                            var p1 = Expression.Parameter(t, "p1");
+
+                            var inner = (ShapedQueryExpression)Visit(methodCallExpression.Arguments[1]);
+
+                            var t2 = inner.Type.GetGenericArguments()[0];
+                            var p2 = Expression.Parameter(t2, "p2");
+
+                            var join = TranslateJoin(
+                                shapedQueryExpression,
+                                inner,
+                                UnwrapLambdaFromQuote(methodCallExpression.Arguments[2]),
+                                UnwrapLambdaFromQuote(methodCallExpression.Arguments[3]),
+                                Expression.Lambda(p1, p1, p2));
+
+                            var joinTable = (InnerJoinExpression)((SelectExpression)join!.QueryExpression).Tables[1];
+                            var joinTableAlias = joinTable.Table.Alias!;
+                            var predicate = joinTable.JoinPredicate;
+
+                            matchPredicate = AliasReplaceColumnExpressionVisitor.Replace(predicate, joinTableAlias);
+                        }
+                        else if (valuesExpression != null)
+                        {
+                            var valuesShapedQuery =
+                                BuildValuesShapedQueryExpression(valuesExpression, valuesExpressionType);
+
+                            var left = RemapLambdaBody(shapedQueryExpression,
+                                UnwrapLambdaFromQuote(methodCallExpression.Arguments[2]));
+                            var right = RemapLambdaBody(valuesShapedQuery,
+                                UnwrapLambdaFromQuote(methodCallExpression.Arguments[3]));
+
+                            SqlExpression predicate = null!;
+
+                            if (left is NewExpression leftNew && right is NewExpression rightNew)
+                            {
+                                for (var i = 0; i < leftNew.Arguments.Count; i++)
+                                {
+                                    var leftNewItem = TranslateExpression(leftNew.Arguments[i])!;
+
+                                    var rawRightNewItem =
+                                        ProjectionBindingExpressionVisitor.Replace(rightNew.Arguments[i]);
+
+                                    var rightNewItem = TranslateExpression(rawRightNewItem)!;
+
+                                    var part = RelationalDependencies.SqlExpressionFactory.Equal(leftNewItem,
+                                        rightNewItem);
+
+                                    predicate = predicate != null!
+                                        ? RelationalDependencies.SqlExpressionFactory.AndAlso(predicate, part)
+                                        : part;
+                                }
+                            }
+                            else
+                            {
+                                var leftNewItem = TranslateExpression(left)!;
+
+                                var rawRightNewItem = ProjectionBindingExpressionVisitor.Replace(right);
+
+                                var rightNewItem = TranslateExpression(rawRightNewItem)!;
+
+                                predicate = RelationalDependencies.SqlExpressionFactory.Equal(leftNewItem,
+                                    rightNewItem);
+                            }
+
+                            matchPredicate = AliasReplaceColumnExpressionVisitor.Replace(predicate, "source");
+                        }
+
+                        IReadOnlyList<ColumnValueSetter> whenMatchedColumnValueSetters;
+                        {
+                            if (whenMatched is not NewArrayExpression newArrayExpression1)
+                            {
+                                if (whenMatched is ConstantExpression { Value: ITuple[] { Length: 0 } })
+                                {
+                                    newArrayExpression1 = Expression.NewArrayInit(typeof(ITuple));
+                                }
+                                else
+                                {
+                                    var buildNewArrayExpression =
+                                        UpsertMethods.BuildUpsertUpdateSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
+                                            valuesExpressionType,
+                                            shapedQueryExpression.Type.GetGenericArguments()[0]);
+                                    var expression = buildNewArrayExpression.Invoke(null, [whenMatched])!;
+                                    newArrayExpression1 = (NewArrayExpression)expression;
+                                }
+                            }
+
+                            var shaped = shapedQueryExpression;
+
+                            whenMatchedColumnValueSetters = BuildColumnValueSetter(shaped, newArrayExpression1, true);
+                        }
+
+                        Expression? whenMatchedPredicate;
+                        {
+                            if (UnwrapLambdaFromQuote(whenMatchedCriteria) is not { } predicate)
+                            {
+                                var buildPredicateLambdaExpression =
+                                    UpsertMethods.BuildUpsertUpdateSettersPredicateLambdaExpressionMethodInfo.MakeGenericMethod(
+                                        valuesExpressionType,
+                                        shapedQueryExpression.Type.GetGenericArguments()[0]);
+                                var expression = buildPredicateLambdaExpression.Invoke(null, [whenMatched])!;
+                                predicate = (LambdaExpression)expression;
+                            }
+
+                            var shaped = shapedQueryExpression;
+
+                            whenMatchedPredicate = BuildPredicateExpression(shaped, predicate, true);
+                        }
+
+                        IReadOnlyList<ColumnValueSetter> whenNotMatchedByTargetColumnValueSetters;
+                        {
+                            if (whenNotMatched is not NewArrayExpression newArrayExpression1)
+                            {
+                                var buildNewArrayExpression =
+                                    UpsertMethods.BuildUpsertInsertSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
+                                        valuesExpressionType,
+                                        shapedQueryExpression.Type.GetGenericArguments()[0]);
+                                var expression = buildNewArrayExpression.Invoke(null, [whenNotMatched])!;
+                                newArrayExpression1 = (NewArrayExpression)expression;
+                            }
+
+                            var shaped = (ShapedQueryExpression)Visit(methodCallExpression.Arguments[0]);
+
+                            whenNotMatchedByTargetColumnValueSetters =
+                                BuildColumnValueSetter(shaped, newArrayExpression1, true);
+                        }
+
+                        Expression? whenNotMatchedByTargetPredicate;
+                        {
+                            var predicate = UnwrapLambdaFromQuote(whenNotMatchedCriteria);
+
+                            ShapedQueryExpression valuesShapedQuery = null!;
+
+                            if (tableValuesExpression != null)
+                            {
+                                valuesShapedQuery = (ShapedQueryExpression)Visit(methodCallExpression.Arguments[1]);
+                            }
+                            else if (valuesExpression != null)
+                            {
+                                valuesShapedQuery =
+                                    BuildValuesShapedQueryExpression(valuesExpression, valuesExpressionType);
+                            }
+
+                            whenNotMatchedByTargetPredicate = BuildPredicateExpression(valuesShapedQuery, predicate, true);
+                        }
+
+                        IReadOnlyList<ColumnValueSetter> whenNotMatchedBySourceColumnValueSetters;
+                        {
+                            if (whenNotMatchedBySource is not NewArrayExpression newArrayExpression2)
+                            {
+                                if (whenNotMatchedBySource is ConstantExpression { Value: ITuple[] { Length: 0 } })
+                                {
+                                    newArrayExpression2 = Expression.NewArrayInit(typeof(ITuple));
+                                }
+                                else
+                                {
+                                    var buildNewArrayExpression =
+                                        UpsertMethods.BuildUpsertDeleteSettersNewArrayExpressionMethodInfo.MakeGenericMethod(
+                                            shapedQueryExpression.Type.GetGenericArguments()[0]);
+                                    var expression = buildNewArrayExpression.Invoke(null, [whenNotMatchedBySource])!;
+                                    newArrayExpression2 = (NewArrayExpression)expression;
+                                }
+                            }
+
+                            var shaped = shapedQueryExpression;
+
+                            whenNotMatchedBySourceColumnValueSetters = BuildColumnValueSetter(shaped, newArrayExpression2, false);
+                        }
+
+                        Expression? whenNotMatchedBySourcePredicate;
+                        {
+                            var predicate = UnwrapLambdaFromQuote(whenNotBySourceMatchedCriteria);
+
+                            var shaped = (ShapedQueryExpression)Visit(methodCallExpression.Arguments[0]);
+
+                            whenNotMatchedBySourcePredicate = BuildPredicateExpression(shaped, predicate, false);
+                        }
+
+                        var selectExpression = (SelectExpression)shapedQueryExpression.QueryExpression;
+                        var selectExpressionTable = (TableExpression)selectExpression.Tables[0];
+
+                        var j = 0;
+                        foreach (var table in selectExpression.Tables)
+                        {
+                            var targetAlias = table switch
+                            {
+                                TableExpression t => t.Alias,
+                                JoinExpressionBase t => t.Table.Alias,
+                                _ => throw new InvalidOperationException(nameof(TableExpression.Alias))
+                            };
+
+                            var i = aliasMap.Keys.Skip(j++).FirstOrDefault();
+                            if (i != null)
+                            {
+                                aliasMap[i] = targetAlias!;
+                            }
+                        }
+
+                        for (var i = 0; i < projections.Count; i++)
+                        {
+                            projections[i] =
+                                (ProjectionExpression)new ColumnAliasReplaceExpressionVisitor(aliasMap).Visit(
+                                    projections[i]);
+                        }
+
+                        var projectionField = typeof(SelectExpression).GetField("_projection",
+                            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.GetField)!;
+                        var projectionFieldValue =
+                            (List<ProjectionExpression>)projectionField.GetValue(selectExpression)!;
+                        if (projectionFieldValue.Count == 0)
+                        {
+                            projectionFieldValue.AddRange(projections);
+                        }
+
+                        var clientProjectionField2 = typeof(SelectExpression).GetField("_clientProjections",
+                            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.GetField)!;
+                        var clientProjectionFieldValue =
+                            (List<Expression>)clientProjectionField2.GetValue(selectExpression)!;
+                        if (clientProjectionFieldValue.Count == 0)
+                        {
+                            clientProjectionFieldValue.AddRange(projectionsClientProjections);
+                        }
+
+                        var returningUpsertExpression = new ReturningUpsertExpression(
+                            selectExpressionTable,
+                            selectExpression,
+                            valuesExpression: valuesExpression,
+                            tableValuesExpression: tableValuesExpression,
+                            matchPredicate: matchPredicate,
+                            updateColumnValueSetters: whenMatchedColumnValueSetters,
+                            updatePredicate: whenMatchedPredicate,
+                            insertColumnValueSetters: whenNotMatchedByTargetColumnValueSetters,
+                            insertPredicate: whenNotMatchedByTargetPredicate,
+                            deleteColumnValueSetters: whenNotMatchedBySourceColumnValueSetters,
+                            whenNotMatchedBySourcePredicate,
+                            projections: projections,
+                            type: shapedQueryExpression.Type);
+
+                        var stubSelectSource = Visit(methodCallExpression.Arguments[0]);
+
+                        var stubSelect = TranslateSelect(
+                            (ShapedQueryExpression)stubSelectSource,
+                            UnwrapLambdaFromQuote(selectorExpression));
+
+                        var projectionMappingField = typeof(SelectExpression).GetField("_projectionMapping",
+                            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.GetField)!;
+                        var sourceValue =
+                            ((Dictionary<ProjectionMember, Expression>)projectionMappingField.GetValue(stubSelect
+                                .QueryExpression)!)
+                            .ToDictionary(y => y.Key, y => y.Value);
+
+                        var targetValue =
+                            (Dictionary<ProjectionMember, Expression>)projectionMappingField.GetValue(
+                                returningUpsertExpression.SelectExpression)!;
+                        if (targetValue.Count == 0)
+                        {
+                            foreach (var (k, v) in sourceValue)
+                            {
+                                targetValue.Add(k, v);
+                            }
+                        }
+
+                        var info = QueryCompilationContext.ContextOptions
+                            .FindExtension<ReturningExtensionsOptionsExtension>()!;
+
+                        if (info.UseInject)
+                        {
+                            var enrichedSelectExpression = ((SelectExpression)stubSelect.QueryExpression)
+                                .AppendExpressionAnnotation(returningUpsertExpression);
+
+                            return stubSelect.UpdateQueryExpression(enrichedSelectExpression);
+                        }
+
+                        return stubSelect.UpdateQueryExpression(returningUpsertExpression);
+                }
+            }
+        }
+
 
         return base.VisitMethodCall(methodCallExpression);
     }

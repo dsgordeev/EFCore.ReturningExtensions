@@ -63,10 +63,12 @@ public partial class ReturningRelationalShapedQueryCompilingExpressionVisitor : 
     {
         var (match, selectExpression) = shapedQueryExpression.QueryExpression switch
         {
-            ReturningUpdateExpression update => (true, update.UpdateExpression.SelectExpression),
-            ReturningDeleteExpression update => (true, update.DeleteExpression.SelectExpression),
+            ReturningUpdateExpression x => (true, x.UpdateExpression.SelectExpression),
+            ReturningDeleteExpression x => (true, x.DeleteExpression.SelectExpression),
             ReturningMergeExpression x => (true, x.SelectExpression),
+            ReturningUpsertExpression x => (true, x.SelectExpression),
             SelectExpression x when x.ExtractReturningExpression() is ReturningMergeExpression y => (true, y.SelectExpression),
+            SelectExpression x when x.ExtractReturningExpression() is ReturningUpsertExpression y => (true, y.SelectExpression),
             _ => (false, (SelectExpression)shapedQueryExpression.QueryExpression)
         };
 

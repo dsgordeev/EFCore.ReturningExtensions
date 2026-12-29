@@ -50,6 +50,11 @@ public class SqlServerReturningQueryTranslationPostprocessor(
             {
                 return shaped;
             }
+
+            if (shaped.QueryExpression is ReturningUpsertExpression)
+            {
+                return shaped;
+            }
         }
 
         return base.Process(query);

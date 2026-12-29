@@ -306,6 +306,168 @@ public class SqlServerReturningQuerySqlGenerator(
         return expression;
     }
 
+    protected virtual Expression VisitReturningUpsert(ReturningUpsertExpression expression)
+    {
+        var table = expression.Table;
+
+        var alias = table.Alias;
+
+        var sourceAlias = $"src_{alias}";
+
+        var tableAliasReplacer = new MergeColumnAliasReplacer(alias, sourceAlias);
+
+        Sql.Append("MERGE INTO ");
+        Visit(table);
+        Sql.AppendLine();
+        Sql.AppendLine("USING ( ");
+        using (Sql.Indent())
+        {
+            if (expression.TableValuesExpression is not null)
+            {
+                Visit(expression.TableValuesExpression);
+            }
+            else if (expression.ValuesExpression is not null)
+            {
+                GenerateValues(expression.ValuesExpression);
+            }
+        }
+
+        Sql.Append(") AS ");
+        Sql.Append($"{Dependencies.SqlGenerationHelper.DelimitIdentifier(sourceAlias)} ");
+        if (expression.ValuesExpression is not null)
+        {
+            Sql.Append("(");
+            for (var i = 0; i < expression.ValuesExpression.ColumnNames.Count; i++)
+            {
+                if (i > 0)
+                {
+                    Sql.Append(", ");
+                }
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(expression.ValuesExpression.ColumnNames[i]));
+            }
+            Sql.Append(")");
+        }
+
+        Sql.AppendLine();
+        Sql.Append("ON ");
+        Visit(tableAliasReplacer.Visit(expression.MatchPredicate));
+
+        if (expression.UpdateColumnValueSetters != null!)
+        {
+            Sql.AppendLine();
+            Sql.AppendLine();
+            Sql.Append("WHEN MATCHED ");
+            if (expression.UpdatePredicate != null!)
+            {
+                Sql.Append("AND ");
+                Visit(tableAliasReplacer.Visit(expression.UpdatePredicate));
+                Sql.Append(" ");
+            }
+            Sql.AppendLine("THEN ");
+
+            if (expression.UpdateColumnValueSetters.Count > 0)
+            {
+                var updateSetter = expression.UpdateColumnValueSetters;
+                Sql.AppendLine("UPDATE SET ");
+                Visit(tableAliasReplacer.Visit(updateSetter[0].Column));
+                Sql.Append(" = ");
+                Visit(tableAliasReplacer.Visit(updateSetter[0].Value));
+                using (Sql.Indent())
+                {
+                    foreach (var x in updateSetter.Skip(1))
+                    {
+                        Sql.AppendLine(",");
+                        Visit(tableAliasReplacer.Visit(x.Column));
+                        Sql.Append(" = ");
+                        Visit(tableAliasReplacer.Visit(x.Value));
+                    }
+                }
+            }
+            else
+            {
+                Sql.AppendLine("DELETE ");
+            }
+        }
+
+        Sql.AppendLine().AppendLine();
+        Sql.Append("WHEN NOT MATCHED BY TARGET ");
+        if (expression.DeletePredicate != null!)
+        {
+            Sql.Append("AND ");
+            Visit(new MergeInsertColumnAliasReplacer(sourceAlias).Visit(expression.InsertPredicate));
+            Sql.Append(" ");
+        }
+        Sql.AppendLine("THEN ");
+        Sql.Append("INSERT ");
+        Sql.Append("(");
+        var insertSetters = expression.InsertColumnValueSetters;
+        var aliasVisitor1 = new MergeInsertColumnAliasReplacer("");
+        var f = true;
+        foreach (var x in insertSetters)
+        {
+            if (!f) Sql.Append(", "); f = f && false;
+            Visit(aliasVisitor1.Visit(x.Column));
+        }
+        Sql.Append(") ");
+        Sql.Append("VALUES (");
+        f = true;
+        foreach (var x in insertSetters)
+        {
+            if (!f) Sql.Append(", "); f = f && false;
+            Visit(aliasVisitor1.Visit(x.Value));
+        }
+        Sql.Append(") ");
+
+        if (expression.DeleteColumnValueSetters != null!)
+        {
+            Sql.AppendLine().AppendLine();
+            Sql.Append("WHEN NOT MATCHED BY SOURCE ");
+            if (expression.DeletePredicate != null!)
+            {
+                Sql.Append("AND ");
+                Visit(tableAliasReplacer.Visit(expression.DeletePredicate));
+                Sql.Append(" ");
+            }
+            Sql.AppendLine("THEN ");
+            if (expression.DeleteColumnValueSetters.Count > 0)
+            {
+                Sql.AppendLine("UPDATE SET ");
+                var updateSetters2 = expression.DeleteColumnValueSetters;
+                Visit(tableAliasReplacer.Visit(updateSetters2[0].Column));
+                Sql.Append(" = ");
+                Visit(tableAliasReplacer.Visit(updateSetters2[0].Value));
+                using (Sql.Indent())
+                {
+                    foreach (var x in updateSetters2.Skip(1))
+                    {
+                        Sql.AppendLine(",");
+                        Visit(tableAliasReplacer.Visit(x.Column));
+                        Sql.Append(" = ");
+                        Visit(tableAliasReplacer.Visit(x.Value));
+                    }
+                }
+            }
+            else
+            {
+                Sql.AppendLine("DELETE ");
+            }
+        }
+
+        Sql.AppendLine().AppendLine();
+        var returningValuesVisitor = new ReturningColumnAliasReplacer(alias, "INSERTED", "DELETED");
+        Sql.Append("OUTPUT ");
+        for (var i = 0; i < expression.Projections.Count; i++)
+        {
+            if (i > 0) Sql.Append(", ");
+            var projection = expression.Projections[i];
+            Visit(returningValuesVisitor.Visit(projection));
+        }
+
+        Sql.Append(";");
+
+        return expression;
+    }
+
     protected override Expression VisitColumn(ColumnExpression columnExpression)
     {
         if (columnExpression.TableAlias.Length > 0)
@@ -326,6 +488,7 @@ public class SqlServerReturningQuerySqlGenerator(
             ReturningUpdateExpression outputUpdate => VisitReturningUpdate(outputUpdate),
             ReturningDeleteExpression outputDelete => VisitReturningDelete(outputDelete),
             ReturningMergeExpression outputMerge => VisitReturningMerge(outputMerge),
+            ReturningUpsertExpression outputUpsert => VisitReturningUpsert(outputUpsert),
             _ => base.VisitExtension(extension)
         };
     }

@@ -1,5 +1,4 @@
-﻿using System.Data;
-using EFCore.ReturningExtensions.Expressions;
+﻿using EFCore.ReturningExtensions.Expressions;
 using EFCore.ReturningExtensions.Npgsql.Expressions;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -525,6 +524,261 @@ public class NpgsqlReturningQuerySqlGenerator(
         return expression;
     }
 
+    protected virtual Expression VisitReturningUpsert(ReturningUpsertExpression expression)
+    {
+        var table = expression.Table;
+        var alias = table.Alias;
+        var sourceAlias = $"src_{alias}";
+
+        var oldColumnCollector = new DeletedColumnCollector(alias);
+        foreach (var projection in expression.Projections)
+        {
+            oldColumnCollector.Visit(projection);
+        }
+
+        var requiresOldValues = oldColumnCollector.DeletedColumns.Count > 0;
+        var useCteWithMerge = requiresOldValues && _postgresVersion.Major <= 17;
+
+        const string oldAlias = "OLD";
+
+        var joinKeyColumns = new List<ColumnExpression>();
+
+        if (useCteWithMerge)
+        {
+            var columns = UniqueColumnCollector.ExtractColumns(alias, [expression.MatchPredicate]);
+            joinKeyColumns.AddRange(columns);
+
+            var prevColumns = joinKeyColumns
+                .Concat(oldColumnCollector.DeletedColumns)
+                .GroupBy(c => c.Name)
+                .Select(g => g.First())
+                .ToList();
+
+            Sql.Append("WITH ");
+            Sql.Append(oldAlias);
+            Sql.AppendLine(" AS (");
+            using (Sql.Indent())
+            {
+                Sql.Append("SELECT ");
+                for (var i = 0; i < prevColumns.Count; i++)
+                {
+                    if (i > 0) Sql.Append(", ");
+                    Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(prevColumns[i].Name));
+                }
+                Sql.AppendLine();
+                Sql.Append("FROM ");
+                Sql.AppendLine(Dependencies.SqlGenerationHelper.DelimitIdentifier(table.Name));
+            }
+            Sql.AppendLine("),");
+            Sql.Append(alias);
+            Sql.AppendLine(" AS (");
+            Sql.Indent();
+        }
+
+        var tableAliasReplacer = new MergeColumnAliasReplacer(alias, sourceAlias);
+
+        Sql.Append("MERGE INTO ");
+        Visit(table);
+        Sql.AppendLine();
+        Sql.AppendLine("USING ( ");
+        using (Sql.Indent())
+        {
+            if (expression.TableValuesExpression is not null)
+            {
+                Visit(expression.TableValuesExpression);
+            }
+            else if (expression.ValuesExpression is not null)
+            {
+                GenerateValues(expression.ValuesExpression);
+            }
+        }
+
+        Sql.Append(") AS ");
+        Sql.Append($"{Dependencies.SqlGenerationHelper.DelimitIdentifier(sourceAlias)} ");
+        if (expression.ValuesExpression is not null)
+        {
+            Sql.Append("(");
+            for (var i = 0; i < expression.ValuesExpression.ColumnNames.Count; i++)
+            {
+                if (i > 0) Sql.Append(", ");
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(expression.ValuesExpression.ColumnNames[i]));
+            }
+            Sql.Append(")");
+        }
+
+        Sql.AppendLine();
+        Sql.Append("ON ");
+        Visit(tableAliasReplacer.Visit(expression.MatchPredicate));
+
+        if (expression.UpdateColumnValueSetters != null!)
+        {
+            Sql.AppendLine().AppendLine();
+            Sql.Append("WHEN MATCHED ");
+            if (expression.UpdatePredicate != null!)
+            {
+                Sql.Append("AND ");
+                Visit(tableAliasReplacer.Visit(expression.UpdatePredicate));
+                Sql.Append(" ");
+            }
+
+            Sql.AppendLine("THEN ");
+
+            if (expression.UpdateColumnValueSetters.Count > 0)
+            {
+                var updateSetter = expression.UpdateColumnValueSetters;
+                Sql.AppendLine("UPDATE SET ");
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetter[0].Column.Name));
+                Sql.Append(" = ");
+                Visit(tableAliasReplacer.Visit(updateSetter[0].Value));
+                using (Sql.Indent())
+                {
+                    foreach (var x in updateSetter.Skip(1))
+                    {
+                        Sql.AppendLine(",");
+                        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(x.Column.Name));
+                        Sql.Append(" = ");
+                        Visit(tableAliasReplacer.Visit(x.Value));
+                    }
+                }
+            }
+            else
+            {
+                Sql.AppendLine("DELETE ");
+            }
+        }
+
+        Sql.AppendLine().AppendLine();
+        Sql.Append("WHEN NOT MATCHED BY TARGET ");
+        if (expression.InsertPredicate != null!)
+        {
+            Sql.Append("AND ");
+            Visit(new MergeInsertColumnAliasReplacer(sourceAlias).Visit(expression.InsertPredicate));
+            Sql.Append(" ");
+        }
+        Sql.AppendLine("THEN ");
+        Sql.Append("INSERT (");
+        var insertSetters = expression.InsertColumnValueSetters;
+        var aliasVisitor1 = new MergeInsertColumnAliasReplacer("");
+        var f = true;
+        foreach (var x in insertSetters)
+        {
+            if (!f) Sql.Append(", ");
+            f = false;
+            Visit(aliasVisitor1.Visit(x.Column));
+        }
+        Sql.Append(") VALUES (");
+        f = true;
+        foreach (var x in insertSetters)
+        {
+            if (!f) Sql.Append(", ");
+            f = false;
+            Visit(aliasVisitor1.Visit(x.Value));
+        }
+        Sql.Append(") ");
+
+        if (expression.DeleteColumnValueSetters != null!)
+        {
+            Sql.AppendLine().AppendLine();
+            Sql.Append("WHEN NOT MATCHED BY SOURCE ");
+            if (expression.DeletePredicate != null!)
+            {
+                Sql.Append("AND ");
+                Visit(tableAliasReplacer.Visit(expression.DeletePredicate));
+                Sql.Append(" ");
+            }
+
+            Sql.AppendLine("THEN ");
+
+            if (expression.DeleteColumnValueSetters.Count > 0)
+            {
+                Sql.AppendLine("UPDATE SET ");
+                var updateSetters2 = expression.DeleteColumnValueSetters;
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(updateSetters2[0].Column.Name));
+                Sql.Append(" = ");
+                Visit(tableAliasReplacer.Visit(updateSetters2[0].Value));
+                using (Sql.Indent())
+                {
+                    foreach (var x in updateSetters2.Skip(1))
+                    {
+                        Sql.AppendLine(",");
+                        Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(x.Column.Name));
+                        Sql.Append(" = ");
+                        Visit(tableAliasReplacer.Visit(x.Value));
+                    }
+                }
+            }
+            else
+            {
+                Sql.AppendLine("DELETE ");
+            }
+        }
+
+        Sql.AppendLine().AppendLine();
+
+        if (!useCteWithMerge)
+        {
+            var returningValuesVisitor = new ReturningColumnAliasReplacer(alias, alias, "OLD");
+            Sql.Append("RETURNING ");
+            for (var i = 0; i < expression.Projections.Count; i++)
+            {
+                if (i > 0) Sql.Append(", ");
+                Visit(returningValuesVisitor.Visit(expression.Projections[i]));
+            }
+        }
+        else
+        {
+            var columns = UniqueColumnCollector.ExtractColumns(alias, expression.Projections);
+            Sql.Append("RETURNING ");
+            for (var i = 0; i < columns.Count; i++)
+            {
+                if (i > 0) Sql.Append(", ");
+                Visit(columns[i]);
+            }
+            var mergeActionName = MergeActionColumnCollector.MergeActionName(columns, expression.Projections);
+            if (mergeActionName != null)
+            {
+                Sql.Append($", merge_action() AS {Dependencies.SqlGenerationHelper.DelimitIdentifier(mergeActionName)}");
+            }
+
+            Sql.DecrementIndent();
+            Sql.AppendLine();
+            Sql.AppendLine(")");
+
+
+            ExpressionVisitor returningValuesVisitor = mergeActionName == null
+                ? new ReturningColumnAliasReplacer(alias, alias, oldAlias)
+                : new CteReturningColumnAliasReplacer(alias, alias, oldAlias, mergeActionName);
+            Sql.Append("SELECT ");
+            for (var i = 0; i < expression.Projections.Count; i++)
+            {
+                if (i > 0) Sql.Append(", ");
+                Visit(returningValuesVisitor.Visit(expression.Projections[i]));
+            }
+
+            Sql.AppendLine();
+            Sql.Append("FROM ");
+            Sql.AppendLine(alias);
+
+            Sql.Append("LEFT JOIN ");
+            Sql.Append(oldAlias);
+            Sql.Append(" ON ");
+            for (var i = 0; i < joinKeyColumns.Count; i++)
+            {
+                if (i > 0) Sql.Append(" AND ");
+                var keyName = joinKeyColumns[i].Name;
+                Sql.Append(oldAlias);
+                Sql.Append(".");
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(keyName));
+                Sql.Append(" = ");
+                Sql.Append(alias);
+                Sql.Append(".");
+                Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(keyName));
+            }
+        }
+
+        return expression;
+    }
+
     protected override Expression VisitExtension(Expression extension)
     {
         return extension switch
@@ -532,6 +786,7 @@ public class NpgsqlReturningQuerySqlGenerator(
             ReturningUpdateExpression outputUpdate => VisitReturningUpdate(outputUpdate),
             ReturningDeleteExpression outputDelete => VisitReturningDelete(outputDelete),
             ReturningMergeExpression outputMerge => VisitReturningMerge(outputMerge),
+            ReturningUpsertExpression outputUpsert => VisitReturningUpsert(outputUpsert),
             RowValueExpression rowValue => VisitRowValue(rowValue),
             _ => base.VisitExtension(extension)
         };

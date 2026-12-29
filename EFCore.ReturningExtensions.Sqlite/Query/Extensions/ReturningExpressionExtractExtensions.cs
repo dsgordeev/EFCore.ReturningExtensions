@@ -33,6 +33,14 @@ internal static class ReturningExpressionExtractExtensions
             {
                 return returningMergeExpression;
             }
+            
+            if (select.FindAnnotation(nameof(ReturningUpsertExpression)) is
+                {
+                    Value: ReturningUpsertExpression returningUpsertExpression
+                })
+            {
+                return returningUpsertExpression;
+            }
         }
 
         return null;
